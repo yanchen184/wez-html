@@ -286,7 +286,7 @@ func (s *Server) templatesDelete(w http.ResponseWriter, r *http.Request, id stri
 
 // --- AI 產模板草稿 ---
 
-// templatesAI:使用者描述想要的模板 → claude -p 產 {name, icon, desc, prompt} 草稿。
+// templatesAI:使用者描述想要的模板 → 模型產 {name, icon, desc, prompt} 草稿。
 // 走 generate 的 async job(claude 跑 10-60 秒,超過 http WriteTimeout 不能同步回)。
 // 草稿只回給前端填表,使用者確認後才走 POST /api/templates 真正儲存。
 func (s *Server) templatesAI(w http.ResponseWriter, r *http.Request, gs *genState) {
@@ -295,7 +295,8 @@ func (s *Server) templatesAI(w http.ResponseWriter, r *http.Request, gs *genStat
 		return
 	}
 	var in struct {
-		Desc string `json:"desc"`
+		Desc   string `json:"desc"`
+		Engine string `json:"engine"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
 		writeErr(w, 400, fmt.Sprintf("bad json: %v", err))
@@ -311,13 +312,19 @@ func (s *Server) templatesAI(w http.ResponseWriter, r *http.Request, gs *genStat
 		return
 	}
 
-	job := &genJob{ID: genID(), Status: "pending", CreatedAt: time.Now()}
+	engine, err := gs.cfg.resolveEngine(in.Engine)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+
+	job := &genJob{ID: genID(), Status: "pending", Engine: engine, CreatedAt: time.Now()}
 	gs.mu.Lock()
 	gs.jobs[job.ID] = job
 	gs.reapLocked()
 	gs.mu.Unlock()
 
-	go gs.runTemplateDraft(job, buildTplDraftPrompt(in.Desc))
+	go gs.runTemplateDraft(job, engine, buildTplDraftPrompt(in.Desc))
 
 	writeJSON(w, 202, map[string]any{
 		"status": "accepted",
@@ -339,13 +346,13 @@ func buildTplDraftPrompt(userDesc string) string {
 }
 
 // runTemplateDraft 背景跑 claude 產模板草稿,結果掛在 job.Draft(不落站台)。
-func (gs *genState) runTemplateDraft(job *genJob, prompt string) {
+func (gs *genState) runTemplateDraft(job *genJob, engine, prompt string) {
 	gs.sem <- struct{}{}
 	defer func() { <-gs.sem }()
 
 	gs.setStatus(job.ID, "running", "")
 
-	out, errMsg := gs.execClaude(prompt)
+	out, errMsg := gs.execModel(engine, prompt)
 	if errMsg != "" {
 		gs.finishErr(job.ID, errMsg)
 		return

@@ -20,8 +20,12 @@ func main() {
 	root := flag.String("root", "/var/lib/wez-html", "site root dir")
 	publicURL := flag.String("public-url", "http://localhost:8090", "public URL (for upload response)")
 	reapInterval := flag.Duration("reap-interval", 6*time.Hour, "expired site sweep interval")
-	enableGenerate := flag.Bool("enable-generate", false, "enable AI website generation endpoint (/new, /api/generate) via claude -p")
+	enableGenerate := flag.Bool("enable-generate", false, "enable AI website generation endpoint (/new, /api/generate)")
 	claudeBin := flag.String("claude-bin", "", "path to claude CLI (default: look up 'claude' in PATH)")
+	claudeTokenFile := flag.String("claude-token-file", "", "file holding CLAUDE_CODE_OAUTH_TOKEN; empty file = claude engine not configured")
+	vllmURL := flag.String("vllm-url", "", "OpenAI-compatible base URL for the vllm engine, e.g. http://10.1.1.7:8000/v1")
+	vllmModel := flag.String("vllm-model", "", "model name for the vllm engine")
+	vllmLabel := flag.String("vllm-label", "gemma4 31B", "display name of the vllm engine")
 	genUser := flag.String("gen-user", "ai", "default uploader identity for generated sites")
 	flag.Parse()
 
@@ -46,11 +50,20 @@ func main() {
 				bin = p
 			}
 		}
-		if bin == "" {
-			log.Println("warning: --enable-generate set but 'claude' not found in PATH; generate endpoint disabled")
+		cfg := handler.GenConfig{
+			Enabled:         true,
+			ClaudeBin:       bin,
+			ClaudeTokenFile: *claudeTokenFile,
+			VLLMURL:         *vllmURL,
+			VLLMModel:       *vllmModel,
+			VLLMLabel:       *vllmLabel,
+			DefaultUser:     *genUser,
+		}
+		if bin == "" && (*vllmURL == "" || *vllmModel == "") {
+			log.Println("warning: --enable-generate set but neither claude nor --vllm-url/--vllm-model is available; generate endpoint disabled")
 		} else {
-			srv.GenCfg = handler.GenConfig{Enabled: true, ClaudeBin: bin, DefaultUser: *genUser}
-			log.Printf("AI generate endpoint enabled: /new  (claude=%s, default-user=%s)", bin, *genUser)
+			srv.GenCfg = cfg
+			log.Printf("AI generate endpoint enabled: /new  (claude=%q, vllm=%q model=%q, default-user=%s)", bin, *vllmURL, *vllmModel, *genUser)
 		}
 	}
 	mux := http.NewServeMux()

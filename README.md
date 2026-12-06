@@ -105,6 +105,20 @@ make deploy WEZ_HOST=myserver WEZ_USER=ubuntu GOARCH=arm64
 - 該 user 在 host 上有 `sudo` 權限（裝 binary + systemd unit）
 - 目標機器架構對應 `GOARCH`（預設 `arm64`，x86 機改 `amd64`）
 
+### AI 生成（`/new`、`/edit`）的模型
+
+`--enable-generate` 開啟後，頁面上的「模型」選單可選 Claude 或 gemma4，選單內容來自 `GET /api/engines`。
+
+| flag | 用途 |
+|------|------|
+| `--claude-bin` | claude CLI 路徑，不給就找 PATH |
+| `--claude-token-file` | 存 `CLAUDE_CODE_OAUTH_TOKEN` 的檔案。檔案空白時，Claude 顯示「未設定」，預設改用 gemma4 |
+| `--vllm-url` | OpenAI 相容 base URL，例：`http://10.1.1.7:8000/v1` |
+| `--vllm-model` | 模型名，例：`cyankiwi/gemma-4-31B-it-AWQ-4bit` |
+| `--vllm-label` | 選單顯示名，預設 `gemma4 31B` |
+
+單次生成的上限：Claude 3 分鐘，gemma4 10 分鐘。
+
 ## KV CRUD（v1.1+）
 
 每個站台都附一份輕量 JSON key-value store，給前端存 demo 等級的資料（scoreboard / 留言板 / poll 投票 / 設定持久化⋯）。
@@ -200,6 +214,8 @@ await fetch(KV + '/score-1', { method: 'DELETE' });
 plugin 內建生成 SOP（KV API 範例、字型 / 顏色變數、`escape()` helper、CSV-with-BOM、無 CDN 規則），Mode B 不依賴使用者的 prompt 技巧。
 
 ## Changelog
+
+- **v1.3.0** — AI 生成可切換模型：Claude（`claude -p`，token 從 `--claude-token-file` 讀）／gemma4（vLLM），`/new`、`/edit` 加模型選單，沒有 token 時預設 gemma4
 
 - **v1.2.0** — **AI 直接產網站**：內建 `/new` 頁,打一段提示詞(可選附文件)→ 後端跑 `claude -p` 生成一頁 HTML → 自動落站回傳網址(內網限定,`--enable-generate` 開啟);首頁 topnav 加「AI 生成」入口
 - **v1.0.1** — 站台改為永久常駐不自動下架；首頁清單新增本機來源路徑欄；Dashboard 視覺改版

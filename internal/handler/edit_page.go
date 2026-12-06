@@ -104,6 +104,8 @@ const editPageHTML = `<!doctype html>
           <div class="sec on" id="sec-ai">
             <label style="margin-top:0">想怎麼改?<span class="hint">AI 會在現有頁面上迭代修改</span></label>
             <textarea id="aiprompt" placeholder="例:標題改成深藍色,底部加一個回到頂部的按鈕。"></textarea>
+            <label for="engine">模型</label>
+            <select id="engine"><option value="">載入中…</option></select>
             <button type="button" class="main" id="aibtn" style="margin-top:14px; width:100%">🚀 送出修改</button>
           </div>
           <div class="sec" id="sec-manual">
@@ -197,6 +199,20 @@ const editPageHTML = `<!doctype html>
     });
   });
 
+  // ---- 模型選單:/api/engines,未設定的選項停用 ----
+  fetch('/api/engines').then(function(r){ return r.json(); }).then(function(j){
+    var sel = q('engine');
+    sel.innerHTML = '';
+    (j.engines || []).forEach(function(e){
+      var o = document.createElement('option');
+      o.value = e.code;
+      o.textContent = e.ready ? e.label : e.label + '(未設定)';
+      o.disabled = !e.ready;
+      if (e.code === j['default']) o.selected = true;
+      sel.appendChild(o);
+    });
+  }).catch(function(){ q('engine').innerHTML = '<option value="">預設模型</option>'; });
+
   // ---- AI 修改:POST /api/refine → 輪詢 ----
   q('aibtn').addEventListener('click', function(){
     var s = curSite(), who = idIn.value.trim(), p = q('aiprompt').value.trim();
@@ -204,11 +220,12 @@ const editPageHTML = `<!doctype html>
     if (!p) { show('err', '先寫要怎麼改'); return; }
     var btn = q('aibtn');
     btn.disabled = true;
-    show('run', '<span class="spin"></span>已送出,AI 修改中…約 1~2 分鐘,別關頁面。');
+    show('run', '<span class="spin"></span>已送出,AI 修改中…Claude 約 1~2 分鐘、gemma4 約 3~8 分鐘,別關頁面。');
     var fd = new FormData();
     fd.append('prompt', p);
     fd.append('site', s);
     fd.append('identity', who);
+    fd.append('engine', q('engine').value);
     fetch('/api/refine', { method: 'POST', body: fd })
       .then(function(r){ return r.json().then(function(j){ return { ok: r.ok, j: j }; }); })
       .then(function(res){

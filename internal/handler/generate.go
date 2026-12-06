@@ -1,14 +1,12 @@
 package handler
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -19,7 +17,7 @@ import (
 	"github.com/yanchen184/wez-html/internal/meta"
 )
 
-// generate.go — 「打提示詞 / 丟文件 → claude -p 生 HTML → 落站」的非同步端點。
+// generate.go — 「打提示詞 / 丟文件 → 模型(claude -p 或 vllm)生 HTML → 落站」的非同步端點。
 //
 // 為什麼非同步:claude -p 首次生成常需 60-120 秒,遠超一般 HTTP timeout。
 // 流程:POST /api/generate 立刻回 job id → 背景 goroutine 跑 claude → GET /api/generate/<job> 輪詢。
@@ -36,7 +34,7 @@ const (
 	// refine 要把整頁 HTML 當基底帶回去,上限比 generate 寬。
 	maxRefinePromptRunes = 60000
 	maxDocRunes          = 30000           // 上傳文件內容上限(會截斷)
-	genTimeout           = 3 * time.Minute // 單次生成上限
+	genTimeout           = 3 * time.Minute // claude 單次生成上限(vllm 見 vllmTimeout)
 	maxConcurrentGen     = 3               // 同時生成數
 	genJobTTL            = 30 * time.Minute
 )
@@ -48,15 +46,20 @@ type genJob struct {
 	URL       string    `json:"url,omitempty"`
 	Error     string    `json:"error,omitempty"`
 	SizeBytes int64     `json:"size_bytes,omitempty"`
+	Engine    string    `json:"engine,omitempty"`
 	Draft     *tplInput `json:"draft,omitempty"` // AI 產模板草稿(templatesAI 的 job 才有)
 	CreatedAt time.Time `json:"created_at"`
 }
 
 // GenConfig 由 main 注入,讓沒裝 claude 的環境能停用端點、測試不會真的 exec。
 type GenConfig struct {
-	Enabled     bool
-	ClaudeBin   string // e.g. /usr/local/bin/claude
-	DefaultUser string // 生成站台的預設 uploader identity
+	Enabled         bool
+	ClaudeBin       string // e.g. /usr/local/bin/claude;空字串 = 不提供 claude
+	ClaudeTokenFile string // CLAUDE_CODE_OAUTH_TOKEN 的來源檔;空字串 = 沿用 claude 自己的登入
+	VLLMURL         string // OpenAI 相容 base URL,e.g. http://10.1.1.7:8000/v1
+	VLLMModel       string
+	VLLMLabel       string // 前端顯示名,預設 gemma4 31B
+	DefaultUser     string // 生成站台的預設 uploader identity
 }
 
 type genState struct {
@@ -117,6 +120,9 @@ func (s *Server) registerGenerate(mux *http.ServeMux, cfg GenConfig) {
 	mux.HandleFunc("/api/generate/", func(w http.ResponseWriter, r *http.Request) {
 		s.generatePoll(w, r, gs)
 	})
+	mux.HandleFunc("/api/engines", func(w http.ResponseWriter, r *http.Request) {
+		s.enginesHandler(w, r, gs)
+	})
 	mux.HandleFunc("/api/refine", func(w http.ResponseWriter, r *http.Request) {
 		s.refineStart(w, r, gs)
 	})
@@ -159,6 +165,12 @@ func (s *Server) generateStart(w http.ResponseWriter, r *http.Request, gs *genSt
 	}
 	if !identityRe.MatchString(identity) {
 		writeErr(w, 400, "identity must match ^[a-zA-Z0-9_-]{1,20}$")
+		return
+	}
+
+	engine, err := gs.cfg.resolveEngine(r.FormValue("engine"))
+	if err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 
@@ -210,13 +222,13 @@ func (s *Server) generateStart(w http.ResponseWriter, r *http.Request, gs *genSt
 		return
 	}
 
-	job := &genJob{ID: genID(), Status: "pending", Site: site, CreatedAt: time.Now()}
+	job := &genJob{ID: genID(), Status: "pending", Site: site, Engine: engine, CreatedAt: time.Now()}
 	gs.mu.Lock()
 	gs.jobs[job.ID] = job
 	gs.reapLocked()
 	gs.mu.Unlock()
 
-	go gs.run(s, job, fullPrompt, site, identity, projectName)
+	go gs.run(s, job, engine, fullPrompt, site, identity, projectName)
 
 	writeJSON(w, 202, map[string]any{
 		"status": "accepted",
@@ -258,6 +270,12 @@ func (s *Server) refineStart(w http.ResponseWriter, r *http.Request, gs *genStat
 		return
 	}
 
+	engine, err := gs.cfg.resolveEngine(r.FormValue("engine"))
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+
 	m, err := meta.Load(s.Root, site)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -284,13 +302,13 @@ func (s *Server) refineStart(w http.ResponseWriter, r *http.Request, gs *genStat
 		return
 	}
 
-	job := &genJob{ID: genID(), Status: "pending", Site: site, CreatedAt: time.Now()}
+	job := &genJob{ID: genID(), Status: "pending", Site: site, Engine: engine, CreatedAt: time.Now()}
 	gs.mu.Lock()
 	gs.jobs[job.ID] = job
 	gs.reapLocked()
 	gs.mu.Unlock()
 
-	go gs.run(s, job, fullPrompt, site, identity, m.ProjectName)
+	go gs.run(s, job, engine, fullPrompt, site, identity, m.ProjectName)
 
 	writeJSON(w, 202, map[string]any{
 		"status": "accepted",
@@ -319,43 +337,13 @@ func (s *Server) generatePoll(w http.ResponseWriter, r *http.Request, gs *genSta
 	writeJSON(w, 200, snapshot)
 }
 
-// execClaude 跑 claude -p 拿輸出;逾時 / 失敗回人話錯誤訊息(errMsg != "" 即失敗)。
-// run 與 runTemplateDraft 共用。
-func (gs *genState) execClaude(prompt string) (out []byte, errMsg string) {
-	ctx, cancel := context.WithTimeout(context.Background(), genTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, gs.cfg.ClaudeBin, "-p", prompt,
-		"--permission-mode", "bypassPermissions",
-		"--allowedTools", "")
-	// 生成落在 home,避開 claude session 的 /tmp 沙箱;清掉 CLAUDECODE 讓它走 stateless。
-	cmd.Env = append(os.Environ(), "CLAUDECODE=")
-	out, err := cmd.Output()
-	if ctx.Err() == context.DeadlineExceeded {
-		return nil, "generation timed out"
-	}
-	if err != nil {
-		msg := fmt.Sprintf("claude failed: %v", err)
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
-			stderr := strings.TrimSpace(string(ee.Stderr))
-			if len(stderr) > 500 {
-				stderr = stderr[:500]
-			}
-			msg = fmt.Sprintf("claude failed: %v: %s", err, stderr)
-		}
-		return nil, msg
-	}
-	return out, ""
-}
-
-func (gs *genState) run(s *Server, job *genJob, prompt, site, identity, projectName string) {
+func (gs *genState) run(s *Server, job *genJob, engine, prompt, site, identity, projectName string) {
 	gs.sem <- struct{}{}
 	defer func() { <-gs.sem }()
 
 	gs.setStatus(job.ID, "running", "")
 
-	out, errMsg := gs.execClaude(prompt)
+	out, errMsg := gs.execModel(engine, prompt)
 	if errMsg != "" {
 		gs.finishErr(job.ID, errMsg)
 		return
@@ -381,7 +369,7 @@ func (gs *genState) run(s *Server, job *genJob, prompt, site, identity, projectN
 		j.SizeBytes = n
 	}
 	gs.mu.Unlock()
-	log.Printf("generate: site=%s uploader=%s size=%d", site, identity, n)
+	log.Printf("generate: site=%s uploader=%s engine=%s size=%d", site, identity, engine, n)
 }
 
 func (gs *genState) setStatus(id, status, errMsg string) {

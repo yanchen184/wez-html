@@ -1,6 +1,6 @@
 package handler
 
-// generatePageHTML 是 /new 的前端:三個入口(空白生成 / 從模板 / 從文件)
+// generatePageHTML 是 /new 的前端:三個入口(空白生成 / 從模板 / 從文件)+ 模型選單(/api/engines)
 // → 打 /api/generate → 輪詢 → 顯示網址 → 不滿意可繼續 refine。
 // 單檔自包含、CSS/JS inline,配上 favicon(內嵌 SVG,分頁不是預設地球)。
 //
@@ -27,10 +27,12 @@ const generatePageHTML = `<!doctype html>
           box-shadow:0 1px 3px rgba(0,0,0,.04); }
   label { display:block; font-weight:600; font-size:14px; margin:16px 0 6px; }
   .hint { color:var(--muted); font-weight:400; font-size:12px; }
-  textarea, input[type=text] { width:100%; border:1px solid var(--line); border-radius:10px;
+  textarea, input[type=text], select { width:100%; border:1px solid var(--line); border-radius:10px;
           padding:11px 13px; font-size:15px; font-family:inherit; color:var(--ink); background:#fff; }
   textarea { min-height:120px; resize:vertical; }
-  textarea:focus, input:focus { outline:none; border-color:var(--red); box-shadow:0 0 0 3px rgba(225,29,72,.12); }
+  select { appearance:none; padding-right:36px; cursor:pointer;
+    background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%236b7280' stroke-width='1.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat right 14px center; }
+  textarea:focus, input:focus, select:focus { outline:none; border-color:var(--red); box-shadow:0 0 0 3px rgba(225,29,72,.12); }
   .row { display:flex; gap:14px; }
   .row > div { flex:1; }
   .file { font-size:14px; color:var(--muted); }
@@ -100,7 +102,7 @@ const generatePageHTML = `<!doctype html>
       <h1>AI 生成網站</h1>
     </div>
   </header>
-  <p class="sub">選一個入口,交給 <code>claude -p</code> 生成一頁 HTML,直接上線到 wez-html。</p>
+  <p class="sub">選一個入口,交給 AI 模型生成一頁 HTML,直接上線到 wez-html。</p>
 
   <div class="card">
     <div class="tabs">
@@ -164,6 +166,9 @@ const generatePageHTML = `<!doctype html>
         </div>
       </div>
 
+      <label for="engine">模型 <span class="hint">生成、修改、AI 產模板都用這個</span></label>
+      <select id="engine"><option value="">載入中…</option></select>
+
       <label style="display:flex;align-items:center;gap:8px;font-weight:400;margin-top:14px;">
         <input type="checkbox" id="force" style="width:auto;margin:0;"> 站台已存在時直接覆蓋(force)
       </label>
@@ -184,6 +189,24 @@ const generatePageHTML = `<!doctype html>
 
 <script>
 (function(){
+  // 模型選單:/api/engines 回 {engines:[{code,label,ready}], default};未設定的選項停用。
+  var engineSel = document.getElementById('engine');
+  function engineLabel(){
+    var o = engineSel.options[engineSel.selectedIndex];
+    return o && o.value ? o.getAttribute('data-label') : 'AI';
+  }
+  fetch('/api/engines').then(function(r){ return r.json(); }).then(function(j){
+    engineSel.innerHTML = '';
+    (j.engines || []).forEach(function(e){
+      var o = document.createElement('option');
+      o.value = e.code;
+      o.setAttribute('data-label', e.label);
+      o.textContent = e.ready ? e.label : e.label + '(未設定)';
+      o.disabled = !e.ready;
+      if (e.code === j['default']) o.selected = true;
+      engineSel.appendChild(o);
+    });
+  }).catch(function(){ engineSel.innerHTML = '<option value="">預設模型</option>'; });
   var TPL = [
     { id:'agenda', ic:'📋', nm:'會議議程', ds:'議題、負責人、時間',
       p:'做一頁會議議程網頁:深藍專業配色,頂部大標放會議名稱與日期,議題用卡片或表格清楚列出(議題、負責人、時間分配),重點議題視覺上突出。' },
@@ -326,7 +349,7 @@ const generatePageHTML = `<!doctype html>
     btn.disabled = true;
     setTeSt('<span class="spin"></span>AI 產生模板草稿中(約 30 秒~1 分鐘)…', false);
     fetch('/api/templates/ai', { method:'POST',
-                 headers: {'Content-Type':'application/json'}, body: JSON.stringify({desc: d}) })
+                 headers: {'Content-Type':'application/json'}, body: JSON.stringify({desc: d, engine: engineSel.value}) })
       .then(function(r){ return r.json().then(function(j){ return {ok:r.ok, j:j}; }); })
       .then(function(res){
         if (!res.ok || !res.j.job) { btn.disabled = false; setTeSt('送出失敗:'+(res.j.error||''), true); return; }
@@ -401,11 +424,12 @@ const generatePageHTML = `<!doctype html>
     fd.append('prompt', prompt);
     fd.append('site', site);
     fd.append('identity', identity);
+    fd.append('engine', engineSel.value);
     if (document.getElementById('force').checked) fd.append('force','1');
     if (mode === 'doc' && df) fd.append('doc', df);
 
     busy(true);
-    show('run','<span class="spin"></span>已送出,claude 生成中(約 1~2 分鐘,請勿關閉)…');
+    show('run','<span class="spin"></span>已送出,'+engineLabel()+' 生成中(Claude 約 1~2 分鐘、gemma4 約 3~8 分鐘,請勿關閉)…');
 
     fetch('/api/generate', { method:'POST', body:fd })
       .then(function(r){ return r.json().then(function(j){ return {ok:r.ok, s:r.status, j:j}; }); })
@@ -428,9 +452,10 @@ const generatePageHTML = `<!doctype html>
     fd.append('prompt', instruction);
     fd.append('site', lastSite);
     fd.append('identity', lastIdentity);
+    fd.append('engine', engineSel.value);
 
     busy(true);
-    show('run','<span class="spin"></span>修改中(約 1~2 分鐘,請勿關閉)…');
+    show('run','<span class="spin"></span>'+engineLabel()+' 修改中(Claude 約 1~2 分鐘、gemma4 約 3~8 分鐘,請勿關閉)…');
 
     fetch('/api/refine', { method:'POST', body:fd })
       .then(function(r){ return r.json().then(function(j){ return {ok:r.ok, s:r.status, j:j}; }); })
