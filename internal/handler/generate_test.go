@@ -165,7 +165,7 @@ func TestRefineWrongUploader(t *testing.T) {
 	mux := http.NewServeMux()
 	s.Routes(mux)
 
-	if _, err := s.writeSiteHTML("mine", "bob", "", "generated", "", []byte("<html></html>"), DefaultTTL); err != nil {
+	if _, err := s.writeSiteHTML("mine", "bob", "", "generated", "", "generated", []byte("<html></html>"), DefaultTTL); err != nil {
 		t.Fatal(err)
 	}
 
@@ -210,7 +210,7 @@ func TestGenerateConflict(t *testing.T) {
 	s.Routes(mux)
 
 	// 先放一個既有站台
-	if _, err := s.writeSiteHTML("taken", "bob", "", "x", "", []byte("<html></html>"), DefaultTTL); err != nil {
+	if _, err := s.writeSiteHTML("taken", "bob", "", "x", "", "", []byte("<html></html>"), DefaultTTL); err != nil {
 		t.Fatal(err)
 	}
 

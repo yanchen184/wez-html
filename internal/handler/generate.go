@@ -355,7 +355,7 @@ func (gs *genState) run(s *Server, job *genJob, engine, prompt, site, identity, 
 		return
 	}
 
-	n, werr := s.writeSiteHTML(site, identity, projectName, "generated", "", []byte(html), DefaultTTL)
+	n, werr := s.writeSiteHTML(site, identity, projectName, "generated", "", meta.SourceGenerated, []byte(html), DefaultTTL)
 	if werr != nil {
 		gs.finishErr(job.ID, werr.Error())
 		return

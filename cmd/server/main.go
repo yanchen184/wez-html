@@ -27,6 +27,7 @@ func main() {
 	vllmModel := flag.String("vllm-model", "", "model name for the vllm engine")
 	vllmLabel := flag.String("vllm-label", "gemma4 31B", "display name of the vllm engine")
 	genUser := flag.String("gen-user", "ai", "default uploader identity for generated sites")
+	publishSecret := flag.String("publish-secret", "", "shared secret for POST /api/publish; empty = read $WEZHTML_PUBLISH_SECRET; both empty = endpoint disabled")
 	flag.Parse()
 
 	if err := os.MkdirAll(*root, 0o755); err != nil {
@@ -43,6 +44,13 @@ func main() {
 	}
 
 	srv := handler.New(*root, *publicURL, indexHTML, string(faviconBytes))
+	if *publishSecret == "" {
+		*publishSecret = os.Getenv("WEZHTML_PUBLISH_SECRET")
+	}
+	srv.PublishSecret = *publishSecret
+	if *publishSecret != "" {
+		log.Println("publish endpoint enabled: /api/publish")
+	}
 	if *enableGenerate {
 		bin := *claudeBin
 		if bin == "" {

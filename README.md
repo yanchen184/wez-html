@@ -119,6 +119,22 @@ make deploy WEZ_HOST=myserver WEZ_USER=ubuntu GOARCH=arm64
 
 單次生成的上限：Claude 3 分鐘，gemma4 10 分鐘。
 
+### 從「wez 一句話生網頁」發佈（`/api/publish`）
+
+openui 後端用共享密鑰代登入者發佈，wez-html 只在密鑰相符時採用 body 裡的 `identity`。
+
+```
+瀏覽器 ─SSO─▶ gateway ─▶ openui 後端 ─X-Publish-Secret + identity─▶ wez-html POST /api/publish
+```
+
+| 項目 | 說明 |
+|------|------|
+| 開啟 | `--publish-secret <值>` 或環境變數 `WEZHTML_PUBLISH_SECRET`；兩個都空就不掛這兩條路由 |
+| `POST /api/publish` | JSON `{site, identity, project_name, html}`。密鑰錯 401；站名屬於別人 403（回 `owner`）；自己的站就更新並保留 KV |
+| `GET /api/publish/check?site=&identity=` | 回 `status`：`free`、`mine`、`taken`（含 `owner`），同樣要帶密鑰 |
+| 來源 | meta 的 `source`：`openui`、`upload`、`generated`；舊 meta 沒這欄時由 `src` 推回。`/api/sites` 每站回 `source` |
+| 只看我的 | gateway 驗過登入的 `/` 請求帶 `X-Forwarded-User`，server 填進 `<meta name="wez-viewer">` 給列表篩選 |
+
 ## KV CRUD（v1.1+）
 
 每個站台都附一份輕量 JSON key-value store，給前端存 demo 等級的資料（scoreboard / 留言板 / poll 投票 / 設定持久化⋯）。

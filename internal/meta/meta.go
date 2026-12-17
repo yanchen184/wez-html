@@ -21,6 +21,24 @@ type Meta struct {
 	SrcPath     string    `json:"src_path,omitempty"` // 上傳者本機原始絕對路徑(CLI 才填得到;web 拖拉拿不到)
 	SizeBytes   int64     `json:"size_bytes"`
 	Files       int       `json:"files"`
+	Source      string    `json:"source,omitempty"` // openui / upload / generated
+}
+
+const (
+	SourceOpenUI    = "openui"
+	SourceUpload    = "upload"
+	SourceGenerated = "generated"
+)
+
+// SourceOrDerived 回傳站台來源;舊 meta 沒有 source 欄時,Src 為 "generated" 視為 generated,其餘視為 upload。
+func (m *Meta) SourceOrDerived() string {
+	if m.Source != "" {
+		return m.Source
+	}
+	if m.Src == "generated" {
+		return SourceGenerated
+	}
+	return SourceUpload
 }
 
 func Path(root, site string) string {
