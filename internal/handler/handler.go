@@ -44,6 +44,9 @@ type Server struct {
 	gen    *genState
 
 	tplMu sync.Mutex // 保護 .templates.json 的讀改寫
+
+	PublishSecret string     // 非空時掛 /api/publish、/api/publish/check
+	publishMu     sync.Mutex // /api/publish 的擁有者檢查與寫檔一起做
 }
 
 func New(root, publicURL string, indexHTML []byte, faviconSVG string) *Server {
@@ -57,6 +60,7 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/sites", s.listSites)
 	mux.HandleFunc("/api/site/", s.siteAPI)
 	mux.HandleFunc("/favicon.svg", s.favicon)
+	s.registerPublish(mux)
 	if s.GenCfg.Enabled {
 		s.registerGenerate(mux, s.GenCfg)
 	}
@@ -202,6 +206,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		SrcPath:     strings.TrimSpace(r.FormValue("src_path")),
 		SizeBytes:   st.SizeBytes,
 		Files:       st.Files,
+		Source:      meta.SourceUpload,
 	}
 	mb, _ := json.MarshalIndent(m, "", "  ")
 	if err := os.WriteFile(filepath.Join(staging, meta.FileName), mb, 0o644); err != nil {
@@ -306,7 +311,7 @@ func (s *Server) uploadSingle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	n, err := s.writeSiteHTML(site, identity, projectName, fh.Filename,
-		strings.TrimSpace(r.FormValue("src_path")), htmlBytes, ttl)
+		strings.TrimSpace(r.FormValue("src_path")), meta.SourceUpload, htmlBytes, ttl)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -378,7 +383,7 @@ func (s *Server) saveHTML(w http.ResponseWriter, r *http.Request) {
 	if ttl < MinTTL || ttl > MaxTTL {
 		ttl = DefaultTTL
 	}
-	n, err := s.writeSiteHTML(site, identity, m.ProjectName, "edit", "", []byte(body.HTML), ttl)
+	n, err := s.writeSiteHTML(site, identity, m.ProjectName, "edit", "", m.SourceOrDerived(), []byte(body.HTML), ttl)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -724,6 +729,7 @@ type siteSummary struct {
 	AvgSizeHuman string    `json:"avg_size_human"`
 	Files        int       `json:"files"`
 	SrcPath      string    `json:"src_path"`
+	Source       string    `json:"source"`
 	URL          string    `json:"url"`
 }
 
@@ -759,6 +765,7 @@ func (s *Server) collectSites() []siteSummary {
 			AvgSizeHuman: humanize(m.SizeBytes / int64(files)),
 			Files:        m.Files,
 			SrcPath:      m.SrcPath,
+			Source:       m.SourceOrDerived(),
 			URL:          "/" + m.Site + "/",
 		})
 	}
@@ -792,9 +799,21 @@ func (s *Server) root(w http.ResponseWriter, r *http.Request) {
 func (s *Server) indexPage(w http.ResponseWriter, r *http.Request) {
 	// 單一源皮:首頁是靜態 HTML,站台清單/統計一律由前端 fetch /api/sites 渲染。
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if _, err := w.Write(s.IndexHTML); err != nil {
+	if _, err := w.Write(withViewer(s.IndexHTML, r.Header.Get("X-Forwarded-User"))); err != nil {
 		log.Printf("index write: %v", err)
 	}
+}
+
+// viewerMetaTag 是 index.html 裡給登入者用的 meta;gateway 驗過登入的首頁請求會帶 X-Forwarded-User,
+// 這裡把它填進 content,前端「只看我的」用它篩選。只影響列表篩選,不做權限判斷。
+const viewerMetaTag = `<meta name="wez-viewer" content="">`
+
+func withViewer(page []byte, user string) []byte {
+	user = strings.TrimSpace(user)
+	if !identityRe.MatchString(user) {
+		return page
+	}
+	return []byte(strings.Replace(string(page), viewerMetaTag, `<meta name="wez-viewer" content="`+user+`">`, 1))
 }
 
 func (s *Server) serveSite(w http.ResponseWriter, r *http.Request) {
@@ -910,7 +929,7 @@ var _ = io.Copy
 // writeSiteHTML 把一份 HTML 內容落成一個站台(staging → meta → atomic rename)。
 // uploadSingle 與 generate 端點共用此邏輯,行為一致:force 時保留 KV、沿用舊 project_name。
 // 回傳寫入的 bytes 數。呼叫端負責先驗過 site / identity / force 衝突。
-func (s *Server) writeSiteHTML(site, identity, projectName, src, srcPath string, htmlBytes []byte, ttl int) (int64, error) {
+func (s *Server) writeSiteHTML(site, identity, projectName, src, srcPath, source string, htmlBytes []byte, ttl int) (int64, error) {
 	siteDir := filepath.Join(s.Root, site)
 	var existingMeta *meta.Meta
 	if _, err := os.Stat(siteDir); err == nil {
@@ -943,6 +962,7 @@ func (s *Server) writeSiteHTML(site, identity, projectName, src, srcPath string,
 		SrcPath:     srcPath,
 		SizeBytes:   n,
 		Files:       1,
+		Source:      source,
 	}
 	mb, _ := json.MarshalIndent(m, "", "  ")
 	if err := os.WriteFile(filepath.Join(staging, meta.FileName), mb, 0o644); err != nil {

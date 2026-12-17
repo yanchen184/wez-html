@@ -12,7 +12,7 @@ import (
 // seedSite 直接落一個站台當測試基底(不走 HTTP,避免依賴 upload 流程)。
 func seedSite(t *testing.T, s *Server, site, identity, html string) {
 	t.Helper()
-	if _, err := s.writeSiteHTML(site, identity, "", "seed", "", []byte(html), DefaultTTL); err != nil {
+	if _, err := s.writeSiteHTML(site, identity, "", "seed", "", "", []byte(html), DefaultTTL); err != nil {
 		t.Fatal(err)
 	}
 }
